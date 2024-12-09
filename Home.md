@@ -1,87 +1,135 @@
 Welcome to the DevopsToolingConfig wiki!
 
-To set up AWS resource metrics in Prometheus, you can use the **CloudWatch exporter**, a tool designed to scrape metrics from AWS CloudWatch and expose them in a format that Prometheus can ingest.
-
-### Steps to Configure AWS Resource Metrics in Prometheus
-
-#### 1. **Set Up IAM Permissions**
-Ensure that the Prometheus instance (or the system running the CloudWatch exporter) has access to the necessary CloudWatch metrics. Create an IAM policy with permissions for CloudWatch actions, like:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "cloudwatch:GetMetricData",
-        "cloudwatch:ListMetrics",
-        "cloudwatch:GetMetricStatistics"
-      ],
-      "Resource": "*"
-    }
-  ]
-}
-```
-Attach this policy to an IAM role or user.
-
-#### 2. **Download and Configure the CloudWatch Exporter**
-The CloudWatch exporter collects AWS metrics and makes them available for Prometheus.
-
-1. Download the CloudWatch exporter:
-   ```bash
-   wget https://github.com/prometheus/cloudwatch_exporter/releases/download/vX.X.X/cloudwatch_exporter-X.X.X.jar
-   ```
-
-2. Create a `config.yml` file for the CloudWatch exporter. This file defines which AWS metrics you want to scrape.
-
-   Example `config.yml`:
-   ```yaml
-   region: us-west-2
-   metrics:
-     - aws_namespace: AWS/EC2
-       aws_metric_name: CPUUtilization
-       aws_dimensions: [InstanceId]
-       aws_statistics: [Average]
-       period_seconds: 300
-       range_seconds: 3600
-   ```
-
-3. Start the exporter:
-   ```bash
-   java -jar cloudwatch_exporter-X.X.X.jar 9106 config.yml
-   ```
-   This exposes metrics at `http://localhost:9106/metrics`.
-
-#### 3. **Configure Prometheus to Scrape Metrics**
-Update your Prometheus configuration to scrape the CloudWatch exporter.
-
-1. Edit your `prometheus.yml` file:
-   ```yaml
-   scrape_configs:
-     - job_name: 'cloudwatch'
-       static_configs:
-         - targets: ['<exporter_host>:9106']
-   ```
-
-2. Restart Prometheus to apply the changes:
-   ```bash
-   systemctl restart prometheus
-   ```
-
-#### 4. **Verify Metrics in Prometheus**
-1. Open the Prometheus web UI at `http://<prometheus_host>:9090`.
-2. Search for AWS metrics like `cloudwatch_aws_ec2_cpuutilization`.
-
-#### 5. **Visualize in Grafana**
-1. Add Prometheus as a data source in Grafana.
-2. Import a CloudWatch-focused dashboard or create your own to display metrics.
+Setting up the `kube-prometheus-stack` Helm chart to monitor AWS resource metrics in Prometheus can be done efficiently by adhering to best practices. Here’s a detailed guide:
 
 ---
 
-### Notes
-- **Authentication**: The CloudWatch exporter relies on AWS SDK for authentication. Set AWS credentials using an IAM role, environment variables, or an AWS credentials file.
-- **Namespaces**: Customize `config.yml` to scrape metrics from various AWS services (e.g., EC2, S3, RDS, Lambda).
-- **Costs**: Fetching metrics from CloudWatch may incur AWS charges. Optimize the queries to avoid excessive API calls.
+### **1. Plan Your Setup**
+- **Identify Metrics to Monitor**: Decide which AWS services you want to monitor (e.g., EC2, S3, RDS, Lambda).
+- **Account Access**: Use AWS IAM roles and policies to limit access to only the necessary CloudWatch metrics.
+- **Environment Isolation**: Set up separate namespaces for monitoring components if multiple environments are managed.
 
-Let me know if you'd like tailored examples or help deploying this in your environment!
+---
+
+### **2. Use the CloudWatch Exporter**
+The **CloudWatch exporter** bridges AWS metrics and Prometheus. Deploy it alongside the `kube-prometheus-stack` for AWS integration.
+
+#### **CloudWatch Exporter Deployment**
+Deploy the CloudWatch exporter as a standalone service or sidecar container:
+
+- **Standalone**: Cleaner separation of concerns; easier to manage and scale.
+- **Sidecar**: Simplifies deployment by bundling the exporter with Prometheus.
+
+#### **Best Practice: Use an IAM Role for Service Accounts (IRSA)**
+- In AWS EKS, use **IRSA** to securely manage permissions instead of storing credentials as secrets.
+
+Steps to set up IRSA:
+1. **Create IAM Policy**:
+   Attach a policy to allow access to the required CloudWatch metrics.
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": [
+           "cloudwatch:GetMetricData",
+           "cloudwatch:ListMetrics",
+           "cloudwatch:GetMetricStatistics"
+         ],
+         "Resource": "*"
+       }
+     ]
+   }
+   ```
+
+2. **Create an IAM Role**:
+   Link the policy to an IAM role.
+
+3. **Associate Role with Service Account**:
+   Annotate the Kubernetes service account used by the CloudWatch exporter with the IAM role.
+
+---
+
+### **3. Configure Prometheus to Scrape AWS Metrics**
+Add the CloudWatch exporter to the Prometheus scrape configuration.
+
+#### **Recommended Scrape Job**
+In your `kube-prometheus-stack` Helm chart values:
+
+```yaml
+prometheus:
+  prometheusSpec:
+    additionalScrapeConfigs:
+      - job_name: "aws"
+        metrics_path: /metrics
+        static_configs:
+          - targets: ["cloudwatch-exporter.monitoring.svc.cluster.local:9106"]
+```
+
+Use Kubernetes service discovery to target the CloudWatch exporter service.
+
+---
+
+### **4. Optimize CloudWatch Exporter Configuration**
+CloudWatch can be costly and rate-limited, so optimize the configuration.
+
+#### **Efficient Configuration Example**
+In your CloudWatch exporter `config.yml`:
+
+```yaml
+region: us-east-1
+metrics:
+  - namespace: AWS/EC2
+    dimensions: [InstanceId]
+    statistics: [Average]
+    period: 300
+    length: 3600
+  - namespace: AWS/EBS
+    dimensions: [VolumeId]
+    statistics: [Sum]
+    period: 300
+    length: 3600
+```
+
+- **Avoid Excessive Metrics**: Specify only the dimensions and statistics you need.
+- **Batch Queries**: Use longer periods (e.g., 300 seconds) to reduce API calls.
+
+---
+
+### **5. Secure the Setup**
+- **Limit Access**:
+  - Use Kubernetes RBAC to restrict access to Prometheus and the CloudWatch exporter.
+  - Use network policies to isolate components.
+- **Encrypt Data**:
+  - Use TLS for Prometheus endpoints.
+  - Use AWS KMS for encrypting credentials if stored as secrets.
+
+---
+
+### **6. Visualize Metrics in Grafana**
+Use Grafana (bundled with `kube-prometheus-stack`) to create AWS dashboards.
+
+#### **Import AWS Dashboards**
+- Grafana provides pre-built dashboards for AWS services.
+- Import dashboards from **Grafana Labs** or create custom panels using Prometheus queries.
+
+---
+
+### **7. Monitor Costs and Performance**
+- **Monitor CloudWatch API Limits**:
+  - Use AWS CloudWatch metrics to track API usage.
+- **Use Alerting**:
+  - Configure alerts in Prometheus or Alertmanager for rate limit warnings or high-cost queries.
+
+---
+
+### **8. Regular Maintenance**
+- **Update Components**:
+  - Keep `kube-prometheus-stack` and the CloudWatch exporter up to date.
+- **Review Metrics**:
+  - Periodically audit metrics configuration to ensure relevance.
+
+---
+
+By following these best practices, you can set up a secure, cost-effective, and scalable solution for monitoring AWS resource metrics with Prometheus.
