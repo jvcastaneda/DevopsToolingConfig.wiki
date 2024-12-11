@@ -1,70 +1,83 @@
 Welcome to the DevopsToolingConfig wiki!
 
-If you already have the **Prometheus Node Exporter** running, the next step is to configure Prometheus to scrape metrics from the Node Exporter.
+If you've installed the **kube-prometheus-stack** Helm chart, it already includes Prometheus, Prometheus Node Exporter, and other related components. The Helm chart manages most configurations automatically, including scraping metrics from the **node-exporter**.
+
+Here's how you can ensure Prometheus is scraping metrics from the **Prometheus Node Exporter** when using the kube-prometheus-stack:
 
 ---
 
-### Steps to Get Metrics into Prometheus
-
-#### 1. **Find Node Exporter's Endpoint**
-Node Exporter typically exposes metrics at `http://<node_ip>:9100/metrics`. Replace `<node_ip>` with the IP address of the machine where Node Exporter is running.
-
-To confirm it's working:
-- Open a browser or use `curl`:
-  ```bash
-  curl http://<node_ip>:9100/metrics
-  ```
-  You should see a list of metrics.
-
----
-
-#### 2. **Update Prometheus Configuration**
-
-Edit the `prometheus.yml` configuration file to add a scrape configuration for Node Exporter.
-
-Add the following under the `scrape_configs` section:
-```yaml
-scrape_configs:
-  - job_name: 'node-exporter'
-    static_configs:
-      - targets: ['<node_ip>:9100']  # Replace <node_ip> with the actual IP or hostname
+### 1. **Verify Node Exporter Deployment**
+The kube-prometheus-stack deploys Node Exporter as a DaemonSet by default. Confirm that it is running on all your nodes:
+```bash
+kubectl get pods -n <namespace> -l app.kubernetes.io/name=prometheus-node-exporter
 ```
+Replace `<namespace>` with the namespace where you deployed the Helm chart (usually `monitoring`).
 
-If you have multiple Node Exporter instances, list them under `targets`:
-```yaml
-    static_configs:
-      - targets:
-          - '192.168.1.1:9100'
-          - '192.168.1.2:9100'
+---
+
+### 2. **Check Node Exporter's Service**
+Verify that the Node Exporter's Service is exposed correctly:
+```bash
+kubectl get services -n <namespace> -l app.kubernetes.io/name=prometheus-node-exporter
+```
+You should see a Service (usually of type `ClusterIP`) exposing port `9100`.
+
+---
+
+### 3. **Scrape Configuration in kube-prometheus-stack**
+The kube-prometheus-stack automatically configures Prometheus to scrape metrics from the Node Exporter. It uses Service Monitors and Kubernetes service discovery for this.
+
+The Node Exporter's **ServiceMonitor** resource is managed by the Helm chart. Check if it exists:
+```bash
+kubectl get servicemonitor -n <namespace> node-exporter
 ```
 
 ---
 
-#### 3. **Apply the Configuration**
-Reload Prometheus to apply the updated configuration:
+### 4. **Inspect the ServiceMonitor Configuration**
+If you want to customize the scrape configuration, inspect the **ServiceMonitor** for the Node Exporter:
+```bash
+kubectl describe servicemonitor node-exporter -n <namespace>
+```
 
-- **If Prometheus supports hot-reloading:**
-  Navigate to `http://<prometheus_ip>:9090/-/reload`.
+Key fields in the `ServiceMonitor`:
+- **Endpoints:** Defines the scrape intervals and ports.
+- **Selector:** Specifies the labels to match the Node Exporter service.
 
-- **If hot-reloading isn't enabled:**
-  Restart Prometheus:
-  ```bash
-  systemctl restart prometheus
-  ```
+Example snippet from `ServiceMonitor`:
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: node-exporter
+  namespace: <namespace>
+spec:
+  endpoints:
+    - port: metrics
+      interval: 30s
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus-node-exporter
+```
 
 ---
 
-#### 4. **Verify in Prometheus**
-- Access the Prometheus web UI (`http://<prometheus_ip>:9090`).
-- Go to **Status > Targets**.
-- Confirm that your Node Exporter instances appear in the list and their status is "UP."
+### 5. **Check Prometheus Targets**
+To confirm Prometheus is scraping Node Exporter metrics:
+1. Access the Prometheus UI:
+   ```bash
+   kubectl port-forward svc/<prometheus-service-name> -n <namespace> 9090
+   ```
+   Navigate to `http://localhost:9090` in your browser.
+   
+2. Go to **Status > Targets**. You should see targets corresponding to Node Exporter instances, with the status "UP."
 
 ---
 
-#### 5. **Query Node Exporter Metrics**
-Once Prometheus is scraping Node Exporter, you can query the metrics in the Prometheus UI.
+### 6. **Query Metrics**
+Once Node Exporter metrics are being scraped, you can query them in Prometheus.
 
-Some useful example queries:
+Some examples:
 - CPU usage:
   ```promql
   node_cpu_seconds_total
@@ -73,39 +86,23 @@ Some useful example queries:
   ```promql
   node_memory_MemAvailable_bytes
   ```
-- Disk space usage:
+- Filesystem usage:
   ```promql
   node_filesystem_avail_bytes
   ```
 
 ---
 
-#### 6. **Optional: Use Labels for Better Organization**
-If you have multiple Node Exporter instances, you can use labels to differentiate them. For example:
-```yaml
-static_configs:
-  - targets:
-      - '192.168.1.1:9100'
-      - '192.168.1.2:9100'
-    labels:
-      environment: 'production'
-      region: 'us-west'
-```
-
----
-
-#### 7. **(Kubernetes-Specific) Use Service Discovery**
-If Prometheus and Node Exporter are deployed in Kubernetes, configure service discovery instead of static targets.
-
-Example:
-```yaml
-scrape_configs:
-  - job_name: 'node-exporter'
-    kubernetes_sd_configs:
-      - role: endpoints
-    relabel_configs:
-      - source_labels: [__meta_kubernetes_service_name]
-        regex: node-exporter
-        action: keep
-```
-
+### 7. **Customize Node Exporter Configuration**
+If you need to modify the Node Exporter scrape interval or other parameters:
+1. Update the values file used for the Helm chart installation.
+   Example:
+   ```yaml
+   prometheus-node-exporter:
+     serviceMonitor:
+       interval: 15s  # Scrape every 15 seconds
+   ```
+2. Apply the updated Helm chart:
+   ```bash
+   helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack -n <namespace> -f values.yaml
+   ```
