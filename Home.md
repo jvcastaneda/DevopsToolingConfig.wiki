@@ -1,108 +1,130 @@
 Welcome to the DevopsToolingConfig wiki!
 
-If you've installed the **kube-prometheus-stack** Helm chart, it already includes Prometheus, Prometheus Node Exporter, and other related components. The Helm chart manages most configurations automatically, including scraping metrics from the **node-exporter**.
-
-Here's how you can ensure Prometheus is scraping metrics from the **Prometheus Node Exporter** when using the kube-prometheus-stack:
+If the `prometheus-node-exporter` is running, integrating it with Prometheus involves ensuring Prometheus is configured to scrape the metrics provided by the `node-exporter`. Here's how you can set it up:
 
 ---
 
-### 1. **Verify Node Exporter Deployment**
-The kube-prometheus-stack deploys Node Exporter as a DaemonSet by default. Confirm that it is running on all your nodes:
+### 1. **Verify Node Exporter Service**
+Check if the `node-exporter` service is deployed and accessible:
+
 ```bash
-kubectl get pods -n <namespace> -l app.kubernetes.io/name=prometheus-node-exporter
+kubectl get svc -n monitoring | grep node-exporter
 ```
-Replace `<namespace>` with the namespace where you deployed the Helm chart (usually `monitoring`).
 
----
+You should see a service like this:
 
-### 2. **Check Node Exporter's Service**
-Verify that the Node Exporter's Service is exposed correctly:
-```bash
-kubectl get services -n <namespace> -l app.kubernetes.io/name=prometheus-node-exporter
-```
-You should see a Service (usually of type `ClusterIP`) exposing port `9100`.
-
----
-
-### 3. **Scrape Configuration in kube-prometheus-stack**
-The kube-prometheus-stack automatically configures Prometheus to scrape metrics from the Node Exporter. It uses Service Monitors and Kubernetes service discovery for this.
-
-The Node Exporter's **ServiceMonitor** resource is managed by the Helm chart. Check if it exists:
-```bash
-kubectl get servicemonitor -n <namespace> node-exporter
+```plaintext
+prometheus-node-exporter   ClusterIP   10.0.0.1   <none>   9100/TCP
 ```
 
 ---
 
-### 4. **Inspect the ServiceMonitor Configuration**
-If you want to customize the scrape configuration, inspect the **ServiceMonitor** for the Node Exporter:
+### 2. **Verify or Create a ServiceMonitor**
+The `kube-prometheus-stack` uses `ServiceMonitor` resources to tell Prometheus how to scrape metrics. Check if one exists for `node-exporter`:
+
 ```bash
-kubectl describe servicemonitor node-exporter -n <namespace>
+kubectl get servicemonitor -n monitoring | grep node-exporter
 ```
 
-Key fields in the `ServiceMonitor`:
-- **Endpoints:** Defines the scrape intervals and ports.
-- **Selector:** Specifies the labels to match the Node Exporter service.
+If it does not exist, create one. Here’s an example `ServiceMonitor` for `node-exporter`:
 
-Example snippet from `ServiceMonitor`:
 ```yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: node-exporter
-  namespace: <namespace>
+  name: prometheus-node-exporter
+  namespace: monitoring
+  labels:
+    release: kube-prometheus-stack
 spec:
-  endpoints:
-    - port: metrics
-      interval: 30s
   selector:
     matchLabels:
       app.kubernetes.io/name: prometheus-node-exporter
+  endpoints:
+    - port: metrics
+      interval: 15s
+```
+
+Apply this configuration:
+
+```bash
+kubectl apply -f node-exporter-servicemonitor.yaml
 ```
 
 ---
 
-### 5. **Check Prometheus Targets**
-To confirm Prometheus is scraping Node Exporter metrics:
-1. Access the Prometheus UI:
-   ```bash
-   kubectl port-forward svc/<prometheus-service-name> -n <namespace> 9090
-   ```
-   Navigate to `http://localhost:9090` in your browser.
-   
-2. Go to **Status > Targets**. You should see targets corresponding to Node Exporter instances, with the status "UP."
+### 3. **Ensure Prometheus Scrapes the ServiceMonitor**
+Prometheus needs to be configured to discover `ServiceMonitor` resources. Verify that the Prometheus instance is set to select the appropriate `ServiceMonitor`:
+
+Check your Prometheus custom resource:
+
+```bash
+kubectl describe prometheus -n monitoring
+```
+
+Look for the `serviceMonitorSelector` field. It should include the label matching the `ServiceMonitor` for `node-exporter` (e.g., `release: kube-prometheus-stack`).
 
 ---
 
-### 6. **Query Metrics**
-Once Node Exporter metrics are being scraped, you can query them in Prometheus.
+### 4. **Access Prometheus UI to Verify Targets**
+Prometheus automatically discovers targets through the `ServiceMonitor`. Verify this in the Prometheus UI:
 
-Some examples:
-- CPU usage:
+1. **Port-forward the Prometheus service:**
+   ```bash
+   kubectl port-forward -n monitoring svc/<prometheus-service-name> 9090
+   ```
+
+2. **Open the Prometheus UI:**
+   Navigate to `http://localhost:9090`.
+
+3. **Check the Targets:**
+   Go to `Status > Targets` and confirm that the `node-exporter` endpoints are listed and in the "UP" state.
+
+---
+
+### 5. **Query Metrics**
+Once the `node-exporter` targets are discovered and scraped, you can query metrics in Prometheus. Some common queries include:
+
+- **CPU Usage:**
   ```promql
-  node_cpu_seconds_total
+  rate(node_cpu_seconds_total{mode!="idle"}[5m])
   ```
-- Memory usage:
+
+- **Memory Usage:**
   ```promql
-  node_memory_MemAvailable_bytes
+  node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes
   ```
-- Filesystem usage:
+
+- **Disk Usage:**
   ```promql
-  node_filesystem_avail_bytes
+  node_filesystem_free_bytes / node_filesystem_size_bytes * 100
   ```
 
 ---
 
-### 7. **Customize Node Exporter Configuration**
-If you need to modify the Node Exporter scrape interval or other parameters:
-1. Update the values file used for the Helm chart installation.
-   Example:
-   ```yaml
-   prometheus-node-exporter:
-     serviceMonitor:
-       interval: 15s  # Scrape every 15 seconds
-   ```
-2. Apply the updated Helm chart:
+### 6. **Troubleshooting**
+If you do not see metrics in Prometheus:
+
+1. **Check Logs of `node-exporter`:**
    ```bash
-   helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack -n <namespace> -f values.yaml
+   kubectl logs -n monitoring daemonset/prometheus-node-exporter
    ```
+
+2. **Inspect `ServiceMonitor`:**
+   Ensure the labels on the `ServiceMonitor` match those on the `node-exporter` service.
+
+3. **Check Prometheus Logs:**
+   ```bash
+   kubectl logs -n monitoring <prometheus-pod-name>
+   ```
+
+4. **Manually Scrape Node Exporter:**
+   Access the metrics endpoint directly to ensure it is serving metrics:
+   ```bash
+   kubectl port-forward -n monitoring svc/prometheus-node-exporter 9100
+   ```
+   Visit `http://localhost:9100/metrics` in your browser.
+
+---
+
+This setup should ensure that `prometheus-node-exporter` metrics are scraped and ingested into Prometheus.
