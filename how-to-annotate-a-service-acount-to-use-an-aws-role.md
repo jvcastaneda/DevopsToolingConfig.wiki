@@ -1,0 +1,1 @@
+kubectl annotate serviceaccount kube-prometheus-stack-prometheus -n prometheus eks.amazonaws.com/role-arn = "arn:aws:iam::522113394205:role/PrometheusScraperRole" --overwrite
